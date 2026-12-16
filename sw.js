@@ -1,5 +1,4 @@
-
-const CACHE = "private-library-shell-v1";
+const CACHE = "private-library-shell-v2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -11,22 +10,34 @@ const ASSETS = [
   "./icons/icon-512.png"
 ];
 
+function shouldCacheGetResponse(response) {
+  if (!response || response.ok !== true) return false;
+  if (response.status === 206) return false;
+  return response.type === "basic";
+}
+
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)));
-  self.skipWaiting();
+  event.waitUntil(
+    caches.open(CACHE).then(cache => cache.addAll(ASSETS).then(() => self.skipWaiting()))
+  );
 });
+
 self.addEventListener("activate", event => {
   event.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
+
 self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
   event.respondWith(
     caches.match(event.request).then(cached => cached || fetch(event.request).then(response => {
-      const clone = response.clone();
-      caches.open(CACHE).then(cache => cache.put(event.request, clone));
+      if (shouldCacheGetResponse(response)) {
+        const clone = response.clone();
+        caches.open(CACHE).then(cache => cache.put(event.request, clone)).catch(() => {});
+      }
       return response;
     }).catch(() => caches.match("./index.html")))
   );

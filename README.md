@@ -27,3 +27,7 @@ The JSON export does NOT contain video binaries. Use the "Save copy" action on i
 7. On iPhone Safari: Share → Add to Home Screen.
 
 Because all app paths are relative, it works from a normal GitHub Pages repository subfolder URL.
+
+## Tests
+
+`npm test` runs the deterministic checks in `test/`.
