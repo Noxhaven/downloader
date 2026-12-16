@@ -50,12 +50,42 @@ function uid() {
 }
 function fmtBytes(bytes=0) {
   const units = ["B","KB","MB","GB"];
-  let n = bytes, i = 0;
+  let n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  let i = 0;
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 function escapeHtml(s="") {
-  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function safeHttpUrl(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+function linkAnchorHtml(url) {
+  const href = safeHttpUrl(url);
+  if (!href) return "";
+  return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">Open link</a>`;
+}
+function clampRating(value) {
+  const n = Math.trunc(Number(value));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(n, 5);
+}
+function ratingStars(rating) {
+  const n = clampRating(rating);
+  return n ? "★".repeat(n) : "";
+}
+function isStoredBlob(value) {
+  return typeof Blob !== "undefined" && value instanceof Blob;
 }
 
 async function requestPersistentStorage() {
@@ -137,21 +167,21 @@ async function render() {
     const card = document.createElement("article");
     card.className = "media-card card";
     let preview = "";
-    if (item.type === "video" && item.blob) {
+    if (item.type === "video" && isStoredBlob(item.blob)) {
       const url = URL.createObjectURL(item.blob);
       objectUrls.set(item.id, url);
       preview = `<video class="media-preview" src="${url}" controls playsinline preload="metadata"></video>`;
     } else {
       preview = `<div class="link-preview">↗</div>`;
     }
-    const tags = (item.tags||[]).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join("");
+    const tags = (Array.isArray(item.tags) ? item.tags : []).map(t => `<span class="tag">${escapeHtml(t)}</span>`).join("");
+    const stars = ratingStars(item.rating);
     const meta = item.type === "video"
       ? `${fmtBytes(item.size)} • ${new Date(item.createdAt).toLocaleDateString()}`
       : `${new Date(item.createdAt).toLocaleDateString()}`;
-    const linkBtn = item.type === "link"
-      ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener">Open link</a>` : "";
+    const linkBtn = item.type === "link" ? linkAnchorHtml(item.url) : "";
     const exportVideoBtn = item.type === "video"
-      ? `<button data-act="save-video" data-id="${item.id}">Save copy</button>` : "";
+      ? `<button data-act="save-video" data-id="${escapeHtml(item.id)}">Save copy</button>` : "";
 
     card.innerHTML = `
       ${preview}
@@ -160,15 +190,15 @@ async function render() {
           <h3 class="media-title">${escapeHtml(item.title || "Untitled")}</h3>
           <span class="badge">${item.type === "video" ? "OFFLINE" : "LINK"}</span>
         </div>
-        <div class="meta">${meta}${item.rating ? ` • ${"★".repeat(item.rating)}` : ""}</div>
+        <div class="meta">${meta}${stars ? ` • ${stars}` : ""}</div>
         ${tags ? `<div class="tags">${tags}</div>` : ""}
         ${item.notes ? `<p>${escapeHtml(item.notes)}</p>` : ""}
         <div class="card-actions">
           ${linkBtn}
           ${exportVideoBtn}
-          <button class="fav ${item.favourite ? "active" : ""}" data-act="fav" data-id="${item.id}">${item.favourite ? "★ Favourite" : "☆ Favourite"}</button>
-          <button data-act="edit" data-id="${item.id}">Edit</button>
-          <button class="delete" data-act="delete" data-id="${item.id}">Delete</button>
+          <button class="fav ${item.favourite ? "active" : ""}" data-act="fav" data-id="${escapeHtml(item.id)}">${item.favourite ? "★ Favourite" : "☆ Favourite"}</button>
+          <button data-act="edit" data-id="${escapeHtml(item.id)}">Edit</button>
+          <button class="delete" data-act="delete" data-id="${escapeHtml(item.id)}">Delete</button>
         </div>
       </div>`;
     root.appendChild(card);
@@ -202,14 +232,17 @@ async function importMetadata(file) {
     const data = JSON.parse(await file.text());
     if (!Array.isArray(data.items)) throw new Error("Invalid backup");
     for (const item of data.items) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const restored = {
         ...item,
         id: item.id || uid(),
-        createdAt: item.createdAt || Date.now()
+        createdAt: item.createdAt || Date.now(),
+        url: safeHttpUrl(item.url)
       };
-      if (restored.type === "video" && !restored.blob) {
+      if (restored.type === "video" && !isStoredBlob(restored.blob)) {
+        delete restored.blob;
         restored.type = "link";
-        restored.url = restored.url || "";
+        restored.url = safeHttpUrl(item.url);
         restored.title = `${restored.title || "Video"} (metadata restored — re-import file)`;
       }
       await putItem(restored);
@@ -222,7 +255,7 @@ async function importMetadata(file) {
 
 async function saveVideoCopy(id) {
   const item = await getItem(id);
-  if (!item?.blob) return;
+  if (!isStoredBlob(item?.blob)) return;
   const url = URL.createObjectURL(item.blob);
   const a = document.createElement("a");
   a.href = url;
@@ -289,8 +322,11 @@ async function main() {
   document.querySelector("#addLinkBtn").onclick = () => document.querySelector("#linkDialog").showModal();
   document.querySelector("#saveLinkBtn").onclick = async (e) => {
     e.preventDefault();
-    const url = document.querySelector("#linkUrl").value.trim();
-    if (!url) return;
+    const url = safeHttpUrl(document.querySelector("#linkUrl").value);
+    if (!url) {
+      alert("Use a full link beginning with http:// or https://.");
+      return;
+    }
     await putItem({
       id: uid(), type: "link", url,
       title: document.querySelector("#linkTitle").value.trim() || url,
@@ -319,9 +355,9 @@ async function main() {
     } else if (act === "edit") {
       document.querySelector("#editId").value = item.id;
       document.querySelector("#editTitle").value = item.title || "";
-      document.querySelector("#editTags").value = (item.tags||[]).join(", ");
+      document.querySelector("#editTags").value = (Array.isArray(item.tags) ? item.tags : []).join(", ");
       document.querySelector("#editNotes").value = item.notes || "";
-      document.querySelector("#editRating").value = item.rating || 0;
+      document.querySelector("#editRating").value = String(clampRating(item.rating));
       document.querySelector("#editDialog").showModal();
     } else if (act === "save-video") {
       await saveVideoCopy(id);
@@ -336,7 +372,7 @@ async function main() {
     item.title = document.querySelector("#editTitle").value.trim() || "Untitled";
     item.tags = document.querySelector("#editTags").value.split(",").map(s=>s.trim()).filter(Boolean);
     item.notes = document.querySelector("#editNotes").value.trim();
-    item.rating = Number(document.querySelector("#editRating").value);
+    item.rating = clampRating(document.querySelector("#editRating").value);
     await putItem(item);
     document.querySelector("#editDialog").close();
     await render();
@@ -360,4 +396,16 @@ async function main() {
     navigator.serviceWorker.register("./sw.js").catch(console.error);
   }
 }
-main();
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    escapeHtml,
+    fmtBytes,
+    clampRating,
+    ratingStars,
+    isStoredBlob,
+    safeHttpUrl,
+    linkAnchorHtml
+  };
+} else {
+  main();
+}
