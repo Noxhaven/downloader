@@ -105,19 +105,52 @@ async function requestPersistentStorage() {
   }
 }
 
+const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+const VIDEO_EXT_MIME = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  mpeg: "video/mpeg",
+  mpg: "video/mpeg",
+  ogv: "video/ogg",
+  ogg: "video/ogg",
+  "3gp": "video/3gpp",
+  "3g2": "video/3gpp2"
+};
+
+function videoImportDecision(file) {
+  if (!file || typeof file !== "object") return { accept: false, reason: "not-video" };
+  const type = String(file.type || "");
+  const ext = (String(file.name || "").match(/\.([a-z0-9]+)$/i) || [])[1];
+  const extMime = ext ? VIDEO_EXT_MIME[ext.toLowerCase()] || "" : "";
+  const mimeOk = type.startsWith("video/");
+  const fallbackOk = (type === "" || type === "application/octet-stream") && extMime;
+  if (!mimeOk && !fallbackOk) return { accept: false, reason: "not-video" };
+  const size = Number(file.size);
+  if (!Number.isFinite(size) || size < 0 || size > MAX_VIDEO_BYTES) {
+    return { accept: false, reason: "too-large" };
+  }
+  return { accept: true, mime: mimeOk ? type : extMime };
+}
+
 async function importVideos(files) {
-  const maxReasonable = 2 * 1024 * 1024 * 1024;
   for (const file of files) {
-    if (!file.type.startsWith("video/")) continue;
-    if (file.size > maxReasonable) {
-      alert(`${file.name} is larger than 2 GB. iPhone browser storage may not handle it reliably.`);
+    const decision = videoImportDecision(file);
+    if (!decision.accept) {
+      if (decision.reason === "too-large") {
+        alert(`${file.name || "That file"} is larger than 2 GB and was not imported. iPhone browser storage may not handle it reliably.`);
+      }
+      continue;
     }
     const item = {
       id: uid(),
       type: "video",
       title: file.name.replace(/\.[^.]+$/, ""),
       originalName: file.name,
-      mime: file.type || "video/mp4",
+      mime: decision.mime,
       size: file.size,
       createdAt: Date.now(),
       tags: [],
@@ -404,7 +437,9 @@ if (typeof module !== "undefined" && module.exports) {
     ratingStars,
     isStoredBlob,
     safeHttpUrl,
-    linkAnchorHtml
+    linkAnchorHtml,
+    MAX_VIDEO_BYTES,
+    videoImportDecision
   };
 } else {
   main();
